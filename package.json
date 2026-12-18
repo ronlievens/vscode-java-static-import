@@ -1,0 +1,80 @@
+{
+    "name": "vscode-java-static-import",
+    "displayName": "Java Static Import",
+    "description": "Find static fields and methods by name in a Java project and get their import static statements.",
+    "version": "1.0.0",
+    "publisher": "ronlievens",
+    "license": "MIT",
+    "icon": "media/java-static-import-icon.png",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/ronlievens/vscode-java-static-import.git"
+    },
+    "homepage": "https://github.com/ronlievens/vscode-java-static-import#readme",
+    "bugs": {
+        "url": "https://github.com/ronlievens/vscode-java-static-import/issues"
+    },
+    "engines": {
+        "vscode": "^1.90.0"
+    },
+    "categories": [
+        "Programming Languages"
+    ],
+    "keywords": [
+        "java",
+        "static import",
+        "quick fix",
+        "jdtls"
+    ],
+    "extensionDependencies": [
+        "redhat.java"
+    ],
+    "activationEvents": [
+        "onLanguage:java"
+    ],
+    "main": "./dist/extension.js",
+    "contributes": {
+        "commands": [
+            {
+                "command": "javaStaticImport.find",
+                "title": "Java Static Import: Find Static Members"
+            }
+        ],
+        "menus": {
+            "commandPalette": [
+                {
+                    "command": "javaStaticImport.find",
+                    "when": "editorLangId == java"
+                }
+            ]
+        },
+        "configuration": {
+            "title": "Java Static Import",
+            "properties": {
+                "java.staticimport.maxResults": {
+                    "type": "integer",
+                    "default": 50,
+                    "minimum": 1,
+                    "maximum": 2147483647,
+                    "description": "Maximum number of static-import candidates returned for a search."
+                }
+            }
+        },
+        "javaExtensions": [
+            "./server/jdtls-plugin.jar"
+        ]
+    },
+    "scripts": {
+        "compile": "tsc -p .",
+        "test": "npm run compile && node --test test/*.test.js",
+        "build:server": "./mvnw -f jdtls-plugin/pom.xml clean package && node scripts/copy-server.js",
+        "vscode:prepublish": "npm run compile && npm run build:server",
+        "package:vsix": "vsce package",
+        "publish:marketplace": "vsce publish"
+    },
+    "devDependencies": {
+        "@types/vscode": "1.90.0",
+        "@vscode/vsce": "^3.9.2",
+        "typescript": "^5.9.3"
+    }
+}

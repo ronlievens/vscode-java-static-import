@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?eclipse version="3.4"?>
+<plugin>
+    <extension point="org.eclipse.jdt.ls.core.delegateCommandHandler">
+        <delegateCommandHandler class="com.github.ronlievens.vscodejavastaticimport.StaticImportCommandHandler">
+            <command id="java.staticimport.find"/>
+            <command id="java.staticimport.apply"/>
+        </delegateCommandHandler>
+    </extension>
+</plugin>

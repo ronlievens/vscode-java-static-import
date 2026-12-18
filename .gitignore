@@ -1,0 +1,10 @@
+# OS
+Thumbs.db
+.DS_Store
+
+# Builds
+node_modules/
+dist/
+jdtls-plugin/target/
+server/*.jar
+*.vsix
