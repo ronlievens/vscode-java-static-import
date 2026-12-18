@@ -1,0 +1,19 @@
+sequenceDiagram
+    participant TS as VS Code-extensie
+    participant RH as redhat.java
+    participant LS as JDT.LS
+    participant J as StaticImportHandler
+    RH->>LS: Laad de OSGi-bundel
+    TS->>RH: java.execute.workspaceCommand
+    RH->>LS: workspace/executeCommand
+    LS->>J: java.staticimport.find met URI
+    J->>J: Lees IJavaProject en classpath
+    alt Project beschikbaar
+        J-->>LS: JSON-string
+        LS-->>RH: Resultaat
+        RH-->>TS: Toon en retourneer JSON
+    else Project ontbreekt
+        J-->>LS: Commandofout
+        LS-->>RH: Fout
+        RH-->>TS: Toon foutmelding
+    end

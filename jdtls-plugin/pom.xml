@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>nl.ronlievens</groupId>
+  <artifactId>nl.ronlievens.staticimport</artifactId>
+  <version>1.0.0</version>
+  <packaging>eclipse-plugin</packaging>
+
+  <properties>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <tycho.version>5.0.4</tycho.version>
+  </properties>
+
+  <profiles>
+    <profile>
+      <id>jdtls-release</id>
+      <activation>
+        <property><name>!env.JDTLS_HOME</name></property>
+      </activation>
+      <repositories>
+        <repository>
+          <id>jdtls-1.63.0</id>
+          <layout>p2</layout>
+          <url>https://download.eclipse.org/jdtls/milestones/1.63.0/repository/</url>
+        </repository>
+      </repositories>
+    </profile>
+    <profile>
+      <id>jdtls-local</id>
+      <activation>
+        <property><name>env.JDTLS_HOME</name></property>
+      </activation>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.eclipse.tycho</groupId>
+            <artifactId>target-platform-configuration</artifactId>
+            <version>${tycho.version}</version>
+            <configuration>
+              <target>
+                <location type="Directory" path="${env.JDTLS_HOME}/plugins"/>
+              </target>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
+
+  <build>
+    <finalName>jdtls-plugin-${project.version}</finalName>
+    <plugins>
+      <plugin>
+        <groupId>org.eclipse.tycho</groupId>
+        <artifactId>tycho-maven-plugin</artifactId>
+        <version>${tycho.version}</version>
+        <extensions>true</extensions>
+      </plugin>
+    </plugins>
+  </build>
+</project>
