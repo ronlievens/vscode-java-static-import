@@ -1,11 +1,11 @@
 {
     "name": "vscode-java-static-import",
     "displayName": "Java Static Import",
-    "description": "Find static fields and methods by name in a Java project and get their import static statements.",
-    "version": "1.0.0",
+    "description": "Find static fields and methods by name in a Java project and add static imports.",
+    "version": "1.0.1",
     "publisher": "ronlievens",
     "license": "MIT",
-    "icon": "media/java-static-import-icon.png",
+    "icon": "media/icon.png",
     "repository": {
         "type": "git",
         "url": "https://github.com/ronlievens/vscode-java-static-import.git"
@@ -32,6 +32,7 @@
     "activationEvents": [
         "onLanguage:java"
     ],
+    "files": ["dist/**", "media/icon.png", "server/jdtls-plugin.jar", "README.md", "LICENSE"],
     "main": "./dist/extension.js",
     "contributes": {
         "commands": [
@@ -55,7 +56,7 @@
                     "type": "integer",
                     "default": 50,
                     "minimum": 1,
-                    "maximum": 2147483647,
+                    "maximum": 500,
                     "description": "Maximum number of static-import candidates returned for a search."
                 }
             }
@@ -67,6 +68,7 @@
     "scripts": {
         "compile": "tsc -p .",
         "test": "npm run compile && node --test test/*.test.js",
+        "test:java": "sh jdtls-plugin/test.sh",
         "build:server": "./mvnw -f jdtls-plugin/pom.xml clean package && node scripts/copy-server.js",
         "vscode:prepublish": "npm run compile && npm run build:server",
         "package:vsix": "vsce package",
@@ -74,7 +76,12 @@
     },
     "devDependencies": {
         "@types/vscode": "1.90.0",
-        "@vscode/vsce": "^3.9.2",
+        "@vscode/vsce": "^4.1.1",
         "typescript": "^5.9.3"
+    },
+    "overrides": {
+        "@vscode/vsce": {
+            "minimatch": "^11.0.8"
+        }
     }
 }

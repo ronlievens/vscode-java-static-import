@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>Java Static Import</title>
+  <metadata>CC0 1.0 Universal — https://creativecommons.org/publicdomain/zero/1.0/</metadata>
+  <defs>
+    <linearGradient id="frame" x2="100%" y2="100%">
+      <stop stop-color="#ff9419"/>
+      <stop offset=".43" stop-color="#ff021d"/>
+      <stop offset="1" stop-color="#e600ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#frame)"/>
+  <rect x="58" y="75" width="396" height="362" rx="42" fill="#15131a"/>
+  <g fill="none" stroke="white" stroke-width="22">
+    <path d="M101 176h84m-42-42v84M203 176h152a39 39 0 0 1 0 78h-30"/>
+    <path d="M143 236v5a91 91 0 0 0 182 0v-65"/>
+  </g>
+  <path fill="white" d="M120 358h231q0 22-22 22H142q-22 0-22-22"/>
+</svg>

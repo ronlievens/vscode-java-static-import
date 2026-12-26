@@ -39,7 +39,7 @@ publisher configured in `package.json` (`ronlievens`).
    VSCE runs `vscode:prepublish`, which compiles TypeScript and builds the
    contributed JDT.LS bundle before creating the VSIX.
 4. Inspect the package contents and check that it contains the README, license,
-   Marketplace icon, compiled extension, and `server/jdtls-plugin.jar`:
+   compiled extension, and `server/jdtls-plugin.jar`:
 
    ```sh
    npx vsce ls

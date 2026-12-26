@@ -1,32 +1,18 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { getUnresolvedMemberName } = require('../dist/unresolvedMember.js');
+const { unresolvedMember } = require('../dist/unresolvedMember');
 
-test('matches JDT undefined method diagnostics by compiler code', () => {
-    assert.equal(
-        getUnresolvedMemberName('67108964', 'The method isNotBlank(String) is undefined for the type X', 'isNotBlank'),
-        'isNotBlank',
-    );
+test('distinguishes method, field and unresolved name codes', () => {
+    assert.deepEqual(unresolvedMember('67108964', 'The method isNotBlank(String) is undefined', () => ''),
+        { name: 'isNotBlank', kind: 'method' });
+    assert.deepEqual(unresolvedMember(33554502, 'The field EMPTY is undefined', () => ''),
+        { name: 'EMPTY', kind: 'field' });
+    assert.deepEqual(unresolvedMember({ value: 570425394 }, '', () => 'EMPTY'), { name: 'EMPTY', kind: 'field' });
+    assert.deepEqual(unresolvedMember(67108964, '', () => 'β(value)'), { name: 'β', kind: 'method' });
 });
 
-test('matches JDT undefined field and unresolved name diagnostics', () => {
-    assert.equal(
-        getUnresolvedMemberName('33554502', 'The field EMPTY is undefined for the type X', 'EMPTY'),
-        'EMPTY',
-    );
-    assert.equal(
-        getUnresolvedMemberName({ value: 570425394 }, 'EMPTY cannot be resolved', 'EMPTY'),
-        'EMPTY',
-    );
-});
-
-test('ignores unrelated diagnostic codes even if the message looks unresolved', () => {
-    assert.equal(
-        getUnresolvedMemberName('16777218', 'The type Foo cannot be resolved', 'Foo'),
-        undefined,
-    );
-    assert.equal(
-        getUnresolvedMemberName(undefined, 'The method foo() is undefined for the type X', 'foo()'),
-        undefined,
-    );
+test('ignores unrelated diagnostics', () => {
+    for (const code of ['16777218', undefined]) {
+        assert.equal(unresolvedMember(code, 'The method foo() is undefined', () => assert.fail('Unexpected range read')), undefined);
+    }
 });

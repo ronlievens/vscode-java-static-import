@@ -1,303 +1,211 @@
 import * as vscode from 'vscode';
-import { getUnresolvedMemberName } from './unresolvedMember';
+import { Kind, unresolvedMember } from './unresolvedMember';
 
-const findStaticMembersCommand = 'javaStaticImport.find';
-const applyStaticImportCommand = 'javaStaticImport.apply';
+const applyCommand = 'javaStaticImport.apply';
 const workspaceCommand = 'java.execute.workspaceCommand';
-const backendCommand = 'java.staticimport.find';
-const applyBackendCommand = 'java.staticimport.apply';
-const logPrefix = '[Java Static Import]';
-const defaultMaxResults = 50;
-let lightweightWarningShown = false;
+const cache = new Map<string, Results>();
+let generation = 0;
+const pending = new Map<string, Promise<void>>();
 
-interface JavaExtensionApi {
-    serverMode: 'Standard' | 'Hybrid' | 'LightWeight';
-    serverReady(): Promise<boolean>;
-}
-
-/** Mirrors `StaticImportCommandHandler.Candidate` in the JDT.LS plugin. */
-interface StaticImportCandidate {
+interface Candidate {
     name: string;
-    kind: 'field' | 'method';
+    kind: Kind;
     declaringType: string;
     signature: string;
     importStatement: string;
 }
 
-interface SerializedWorkspaceEdit {
-    changes?: Record<string, Array<{
-        range: {
-            start: { line: number; character: number };
-            end: { line: number; character: number };
-        };
-        newText: string;
-    }>>;
+interface Results {
+    candidates: Candidate[];
+    hasMore: boolean;
 }
 
-export function activate(context: vscode.ExtensionContext): void {
-    const outputChannel = vscode.window.createOutputChannel('Java Static Import');
-    outputChannel.appendLine(`${logPrefix} Extension activated.`);
+interface Position { line: number; character: number }
+interface Edit { range: { start: Position; end: Position }; newText: string }
+
+function ready() {
+    const java = vscode.extensions.getExtension<{ serverMode: string; status: string }>('redhat.java');
+    return java?.isActive && java.exports?.serverMode === 'Standard' && java.exports.status === 'Started';
+}
+
+export function activate(context: vscode.ExtensionContext) {
+    const log = vscode.window.createOutputChannel('Java Static Import');
+    const invalidate = () => { cache.clear(); generation++; };
+    const javaApi = vscode.extensions.getExtension<{
+        onDidClasspathUpdate?: vscode.Event<unknown>; onDidProjectsImport?: vscode.Event<unknown>;
+    }>('redhat.java')?.exports;
+    for (const event of [javaApi?.onDidClasspathUpdate, javaApi?.onDidProjectsImport]) {
+        if (event) context.subscriptions.push(event(invalidate));
+    }
+    const watcher = vscode.workspace.createFileSystemWatcher('**/*.java');
     context.subscriptions.push(
-        outputChannel,
-        vscode.commands.registerCommand(
-            findStaticMembersCommand,
-            () => findStaticMembers(outputChannel),
-        ),
-        vscode.commands.registerCommand(
-            applyStaticImportCommand,
-            (documentUri: string, declaringType: string, memberName: string, kind: 'field' | 'method') =>
-                applyStaticImport(outputChannel, documentUri, declaringType, memberName, kind),
-        ),
-        vscode.languages.registerCodeActionsProvider(
-            'java',
-            new StaticImportQuickFixProvider(outputChannel),
-            { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] },
-        ),
+        log, watcher, watcher.onDidCreate(invalidate), watcher.onDidChange(invalidate), watcher.onDidDelete(invalidate),
+        vscode.workspace.onDidChangeTextDocument(e => { if (e.document.uri.scheme !== 'output') invalidate(); }),
+        vscode.workspace.onDidChangeConfiguration(invalidate),
+        vscode.commands.registerCommand('javaStaticImport.find', () => manualSearch(log).catch(report)),
+        vscode.commands.registerCommand(applyCommand, apply),
+        vscode.languages.registerCodeActionsProvider('java', {
+            provideCodeActions: (doc, _, context, token) => quickFixes(log, doc, context, token),
+        }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
     );
 }
 
-export function deactivate(): void {}
-
-async function findStaticMembers(outputChannel: vscode.OutputChannel): Promise<void> {
-    outputChannel.appendLine(`${logPrefix} Static member search started.`);
-    try {
-        const document = vscode.window.activeTextEditor?.document;
-        if (document?.languageId !== 'java') {
-            outputChannel.appendLine(`${logPrefix} Search cancelled: no active Java source file.`);
-            await vscode.window.showWarningMessage('Open a Java source file to find static imports.');
-            return;
-        }
-
-        if (!(await isStandardServerReady(outputChannel, true))) {
-            return;
-        }
-
-        const memberName = (await vscode.window.showInputBox({
-            prompt: 'Enter the name of a static field or method',
-            placeHolder: 'emptyList',
-            validateInput: (value) => value.trim() ? undefined : 'Enter a Java member name.',
-        }))?.trim();
-        if (!memberName) {
-            outputChannel.appendLine(`${logPrefix} Search cancelled: no member name entered.`);
-            return;
-        }
-
-        outputChannel.appendLine(`${logPrefix} Searching for static members named "${memberName}".`);
-        const candidates = await findCandidates(outputChannel, document.uri, memberName);
-        outputChannel.appendLine(`${logPrefix} Search completed: ${candidates.length} candidate(s) found.`);
-        if (candidates.length === 0) {
-            await vscode.window.showInformationMessage(`No static fields or methods named "${memberName}" were found.`);
-            return;
-        }
-
-        await vscode.window.showQuickPick(
-            candidates.map((candidate) => ({
-                label: `${candidate.declaringType}.${candidate.name}`,
-                description: candidate.kind,
-                detail: candidate.signature,
-            })),
-            { placeHolder: `Static members named "${memberName}"` },
-        );
-    } catch (error: unknown) {
-        const detail = error instanceof Error ? error.stack ?? error.message : String(error);
-        outputChannel.appendLine(`${logPrefix} Static member search failed: ${detail}`);
-        await vscode.window.showErrorMessage(
-            `Could not search for static members: ${error instanceof Error ? error.message : String(error)}`,
-        );
-    }
+function report(error: unknown) {
+    void vscode.window.showErrorMessage(`Java Static Import: ${error instanceof Error ? error.message : error}`);
 }
 
-class StaticImportQuickFixProvider implements vscode.CodeActionProvider {
-    constructor(private readonly outputChannel: vscode.OutputChannel) {}
-
-    async provideCodeActions(
-        document: vscode.TextDocument,
-        _range: vscode.Range,
-        context: vscode.CodeActionContext,
-        token: vscode.CancellationToken,
-    ): Promise<vscode.CodeAction[]> {
-        const diagnosticsByName = new Map<string, vscode.Diagnostic[]>();
-        for (const diagnostic of context.diagnostics) {
-            if (diagnostic.source !== 'Java') {
-                continue;
-            }
-            const memberName = getUnresolvedMemberName(
-                diagnostic.code,
-                diagnostic.message,
-                document.getText(diagnostic.range),
-            );
-            if (memberName) {
-                const diagnostics = diagnosticsByName.get(memberName) ?? [];
-                diagnostics.push(diagnostic);
-                diagnosticsByName.set(memberName, diagnostics);
-            }
-        }
-
-        if (diagnosticsByName.size === 0 || token.isCancellationRequested) {
-            return [];
-        }
+async function manualSearch(log: vscode.OutputChannel) {
+    const doc = vscode.window.activeTextEditor?.document;
+    if (doc?.languageId !== 'java') {
+        return void vscode.window.showWarningMessage('Open a Java source file to find static imports.');
+    }
+    if (!ready()) {
+        return void vscode.window.showWarningMessage('Wait for the Java server to start in Standard mode.');
+    }
+    const { version, uri } = doc;
+    const stale = () => doc.isClosed || doc.version !== version || vscode.window.activeTextEditor?.document !== doc;
+    const name = (await vscode.window.showInputBox({
+        prompt: 'Enter the name of a static field or method',
+        placeHolder: 'emptyList',
+        validateInput: value => value.trim() ? undefined : 'Enter a Java member name.',
+    }))?.trim();
+    if (!name || stale()) return;
+    const result = await vscode.window.withProgress({
+        location: vscode.ProgressLocation.Notification, title: 'Searching static members...', cancellable: true,
+    }, async (_, token) => {
         try {
-            if (!(await isStandardServerReady(this.outputChannel, true))) {
-                return [];
-            }
-        } catch (error: unknown) {
-            logError(this.outputChannel, 'Could not prepare Java server for quick fixes', error);
-            return [];
+            return await find(log, doc, name, () => token.isCancellationRequested || stale(), undefined, token);
+        } catch (error) {
+            if (!token.isCancellationRequested) throw error;
+            return undefined;
         }
-
-        const actions: vscode.CodeAction[] = [];
-        for (const [memberName, diagnostics] of diagnosticsByName) {
-            if (token.isCancellationRequested) {
-                break;
-            }
-            let candidates: StaticImportCandidate[];
-            try {
-                candidates = await findCandidates(this.outputChannel, document.uri, memberName);
-            } catch (error: unknown) {
-                logError(this.outputChannel, `Could not find static members named "${memberName}"`, error);
-                continue;
-            }
-            const uniqueCandidates = new Map(candidates.map((candidate) => [candidate.importStatement, candidate]));
-            for (const candidate of uniqueCandidates.values()) {
-                for (const diagnostic of diagnostics) {
-                    const action = new vscode.CodeAction(
-                        `Add static import ${candidate.declaringType}.${candidate.name}`,
-                        vscode.CodeActionKind.QuickFix,
-                    );
-                    action.diagnostics = [diagnostic];
-                    action.isPreferred = uniqueCandidates.size === 1;
-                    action.command = {
-                        command: applyStaticImportCommand,
-                        title: action.title,
-                        arguments: [
-                            document.uri.toString(),
-                            candidate.declaringType,
-                            candidate.name,
-                            candidate.kind,
-                        ],
-                    };
-                    actions.push(action);
-                }
-            }
-        }
-
-        this.outputChannel.appendLine(`${logPrefix} Provided ${actions.length} static-import quick fix(es).`);
-        return actions;
-    }
+    });
+    if (!result || stale()) return;
+    const { candidates, hasMore } = result;
+    if (!candidates.length) return void vscode.window.showInformationMessage(hasMore
+        ? 'Search timed out before matching static members were found.'
+        : `No static members named "${name}" found.`);
+    const pick = await vscode.window.showQuickPick(candidates.map(candidate => ({
+        label: candidate.importStatement,
+        description: candidate.kind,
+        detail: candidate.signature,
+        candidate,
+    })), { placeHolder: hasMore ? 'Add static import (results limited)' : 'Add static import' });
+    if (pick && !stale()) await apply(uri.toString(), version, pick.candidate);
 }
 
-async function applyStaticImport(
-    outputChannel: vscode.OutputChannel,
-    documentUri: string,
-    declaringType: string,
-    memberName: string,
-    kind: 'field' | 'method',
-): Promise<void> {
-    outputChannel.appendLine(`${logPrefix} Applying static import ${declaringType}.${memberName}.`);
-    try {
-        const edit = await vscode.commands.executeCommand<SerializedWorkspaceEdit>(
-            workspaceCommand,
-            applyBackendCommand,
-            documentUri,
-            declaringType,
-            memberName,
-            kind,
-        );
-        if (!edit?.changes) {
-            throw new Error('JDT.LS returned no workspace changes for the static import.');
-        }
-
-        const workspaceEdit = new vscode.WorkspaceEdit();
-        let editCount = 0;
-        for (const [uriString, textEdits] of Object.entries(edit.changes)) {
-            const uri = vscode.Uri.parse(uriString);
-            for (const textEdit of textEdits) {
-                workspaceEdit.replace(
-                    uri,
-                    new vscode.Range(
-                        textEdit.range.start.line,
-                        textEdit.range.start.character,
-                        textEdit.range.end.line,
-                        textEdit.range.end.character,
-                    ),
-                    textEdit.newText,
-                );
-                editCount++;
-            }
-        }
-        if (editCount === 0 || !(await vscode.workspace.applyEdit(workspaceEdit))) {
-            throw new Error('VS Code could not apply the static import edit.');
-        }
-        outputChannel.appendLine(`${logPrefix} Applied ${editCount} static import edit(s).`);
-    } catch (error: unknown) {
-        logError(outputChannel, `Failed to apply static import ${declaringType}.${memberName}`, error);
-        await vscode.window.showErrorMessage(`Could not add static import: ${error instanceof Error ? error.message : String(error)}`);
+async function quickFixes(log: vscode.OutputChannel, doc: vscode.TextDocument,
+    context: vscode.CodeActionContext, token: vscode.CancellationToken): Promise<vscode.CodeAction[]> {
+    const { version, uri } = doc;
+    const started = generation;
+    const stale = () => token.isCancellationRequested || doc.isClosed || doc.version !== version || generation !== started;
+    if (stale() || !ready()) return [];
+    const groups = new Map<string, { name: string; kind: Kind; diagnostics: vscode.Diagnostic[] }>();
+    for (const diagnostic of context.diagnostics) {
+        if (diagnostic.source !== 'Java') continue;
+        const member = unresolvedMember(diagnostic.code, diagnostic.message, () => doc.getText(diagnostic.range));
+        if (!member) continue;
+        const key = member.kind + ':' + member.name;
+        const group = groups.get(key);
+        if (group) group.diagnostics.push(diagnostic);
+        else groups.set(key, { ...member, diagnostics: [diagnostic] });
     }
+
+    const actions: vscode.CodeAction[] = [];
+    for (const { name, kind, diagnostics } of groups.values()) {
+        try {
+            const result = await find(log, doc, name, stale, kind, token);
+            if (!result || stale()) return [];
+            const { candidates, hasMore } = result;
+            for (const candidate of candidates) {
+                const title = `Add static import ${candidate.declaringType}.${name}`;
+                const action = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
+                action.diagnostics = diagnostics;
+                action.isPreferred = candidates.length === 1 && !hasMore;
+                action.command = { command: applyCommand, title, arguments: [uri.toString(), version, candidate] };
+                actions.push(action);
+            }
+        } catch (error) {
+            if (stale()) return [];
+            log.appendLine(`${vscode.workspace.asRelativePath(uri)}: search failed for ${name}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+    return actions;
 }
 
-async function findCandidates(
-    outputChannel: vscode.OutputChannel,
-    documentUri: vscode.Uri,
-    memberName: string,
-): Promise<StaticImportCandidate[]> {
-    outputChannel.appendLine(`${logPrefix} Searching for static members named "${memberName}".`);
-    const maxResults = vscode.workspace
-        .getConfiguration('java.staticimport')
-        .get<number>('maxResults', defaultMaxResults);
-    if (!Number.isSafeInteger(maxResults) || maxResults < 1 || maxResults > 2147483647) {
-        throw new Error('The java.staticimport.maxResults setting must be an integer from 1 to 2147483647.');
+async function find(log: vscode.OutputChannel, doc: vscode.TextDocument, name: string,
+    stale: () => boolean, kind?: Kind, token?: vscode.CancellationToken) {
+    const { uri, version } = doc;
+    if (uri.scheme !== 'file') return;
+    const limit = vscode.workspace.getConfiguration('java.staticimport', uri).get<number>('maxResults', 50);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
+        throw new Error('java.staticimport.maxResults must be an integer from 1 to 500.');
     }
-    const result = await vscode.commands.executeCommand<unknown>(
-        workspaceCommand,
-        backendCommand,
-        documentUri.toString(),
-        memberName,
-        maxResults,
+    const started = generation;
+    const key = JSON.stringify([uri.toString(), version, name, kind, limit]);
+    const hit = cache.get(key);
+    if (hit) return hit;
+    const result = await vscode.commands.executeCommand<Results>(
+        workspaceCommand, 'java.staticimport.find', uri.toString(), name, limit, ...(kind ? [kind] : []), ...(token ? [token] : []),
     );
-    if (!Array.isArray(result) || !result.every(isStaticImportCandidate)) {
-        throw new Error('JDT.LS returned an invalid static-import candidate list.');
+    if (stale()) return;
+    if (typeof result?.hasMore !== 'boolean' || !Array.isArray(result.candidates)
+        || result.candidates.length > limit || !result.candidates.every(c => c?.name === name
+            && (kind ? c.kind === kind : c.kind === 'method' || c.kind === 'field')
+            && typeof c.declaringType === 'string' && typeof c.signature === 'string'
+            && c.importStatement === `import static ${c.declaringType}.${name};`)) {
+        throw new Error('Invalid static-import search response.');
     }
-    const candidates = result;
-    outputChannel.appendLine(`${logPrefix} Search completed: ${candidates.length} candidate(s) found.`);
-    return candidates;
+    if (!result.hasMore && generation === started) {
+        cache.set(key, result);
+        if (cache.size > 50) cache.delete(cache.keys().next().value!);
+    }
+    log.appendLine(`${vscode.workspace.asRelativePath(uri)}: ${name}: ${result.candidates.length}${result.hasMore ? '+' : ''} candidates`);
+    return result;
 }
 
-function isStaticImportCandidate(value: unknown): value is StaticImportCandidate {
-    if (typeof value !== 'object' || value === null) {
-        return false;
-    }
-    return 'name' in value
-        && typeof value.name === 'string'
-        && 'kind' in value
-        && (value.kind === 'field' || value.kind === 'method')
-        && 'declaringType' in value
-        && typeof value.declaringType === 'string'
-        && 'signature' in value
-        && typeof value.signature === 'string'
-        && 'importStatement' in value
-        && typeof value.importStatement === 'string';
+function apply(uri: string, version: number, candidate: Candidate) {
+    const previous = pending.get(uri) ?? Promise.resolve();
+    const task = previous.then(() => insert(uri, version, candidate)).catch(report).finally(() => {
+        if (pending.get(uri) === task) pending.delete(uri);
+    });
+    pending.set(uri, task);
+    return task;
 }
 
-async function isStandardServerReady(
-    outputChannel: vscode.OutputChannel,
-    showWarning: boolean,
-): Promise<boolean> {
-    const javaApi = await vscode.extensions.getExtension<JavaExtensionApi>('redhat.java')?.activate();
-    if (javaApi && await javaApi.serverReady() && javaApi.serverMode === 'Standard') {
-        return true;
+async function insert(uri: string, version: number, candidate: Candidate) {
+    const doc = vscode.window.activeTextEditor?.document;
+    const current = () => doc && !doc.isClosed && doc.version === version && vscode.window.activeTextEditor?.document === doc;
+    if (doc?.languageId !== 'java' || doc.uri.scheme !== 'file' || doc.uri.toString() !== uri || !current()) return;
+    if (!ready()) throw new Error('Java server is not ready in Standard mode.');
+    const result = await vscode.commands.executeCommand<{ changes: Record<string, Edit[]> } | null>(
+        workspaceCommand, 'java.staticimport.apply', uri, candidate.declaringType, candidate.name, candidate.kind,
+    );
+    if (!current() || result === null) return;
+    const changes = result?.changes;
+    if (!changes || Object.keys(changes).length !== 1 || !Array.isArray(changes[uri]) || !changes[uri].length) {
+        throw new Error('Invalid static-import edit target.');
     }
-
-    outputChannel.appendLine(`${logPrefix} Java server is not ready in Standard mode.`);
-    if (showWarning && !lightweightWarningShown) {
-        lightweightWarningShown = true;
-        await vscode.window.showWarningMessage(
-            'Java Static Import requires redhat.java to run in Standard mode. Change the Java server mode and try again.',
-        );
+    const source = doc.getText();
+    const header = /\s+|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|(?:package|import)\s[\p{ID_Continue}$.\s*]*;/uy;
+    let boundary = 0;
+    while (header.exec(source)) boundary = header.lastIndex;
+    if (/\\u/.test(source.slice(0, boundary))) boundary = 0;
+    const imports = /^\s*(?:import\s+static\s+(?:[\p{ID_Start}$_][\p{ID_Continue}$]*\.){2,}[\p{ID_Start}$_][\p{ID_Continue}$]*;\s*)*$/u;
+    const edit = new vscode.WorkspaceEdit();
+    for (const { range: { start, end }, newText } of changes[uri]) {
+        const coords = [start.line, start.character, end.line, end.character] as const;
+        if (typeof newText !== 'string' || !imports.test(newText)
+            || !coords.every(n => Number.isSafeInteger(n) && n >= 0)
+            || start.line > end.line || (start.line === end.line && start.character > end.character)) {
+            throw new Error('Invalid static-import edit.');
+        }
+        const range = new vscode.Range(...coords);
+        if (!doc.validateRange(range).isEqual(range) || doc.offsetAt(range.end) > boundary
+            || (!range.isEmpty && !/^\s*(?:import\s+(?:static\s+)?(?:[\p{ID_Start}$_][\p{ID_Continue}$]*\.)+(?:[\p{ID_Start}$_][\p{ID_Continue}$]*|\*);\s*)*$/u.test(doc.getText(range)))) {
+            throw new Error('Edit outside Java import section.');
+        }
+        edit.replace(doc.uri, range, newText);
     }
-    return false;
-}
-
-function logError(outputChannel: vscode.OutputChannel, message: string, error: unknown): void {
-    const detail = error instanceof Error ? error.stack ?? error.message : String(error);
-    outputChannel.appendLine(`${logPrefix} ${message}: ${detail}`);
+    if (!await vscode.workspace.applyEdit(edit)) throw new Error('Could not apply static import.');
 }

@@ -6,22 +6,22 @@
                   includeMode="planner"
                   includeAllPlatforms="false"
                   includeSource="false">
-            <unit id="org.eclipse.jdt.ls.core" version="0.0.0"/>
+            <unit id="org.eclipse.jdt.ls.core" version="1.39.0.202408291433"/>
             <repository location="https://download.eclipse.org/jdtls/milestones/1.39.0/repository/"/>
         </location>
         <location type="InstallableUnit"
                   includeMode="planner"
                   includeAllPlatforms="false"
                   includeSource="false">
-            <unit id="org.eclipse.platform.feature.group" version="0.0.0"/>
-            <unit id="org.eclipse.jdt.core" version="0.0.0"/>
+            <unit id="org.eclipse.platform.feature.group" version="4.33.0.v20240903-0618"/>
+            <unit id="org.eclipse.jdt.core" version="3.39.0.v20240807-1632"/>
             <repository location="https://download.eclipse.org/releases/2024-09/202409111000"/>
         </location>
         <location type="InstallableUnit"
                   includeMode="planner"
                   includeAllPlatforms="false"
                   includeSource="false">
-            <unit id="org.eclipse.lsp4j" version="0.0.0"/>
+            <unit id="org.eclipse.lsp4j" version="0.23.1.v20240521-1815"/>
             <repository location="https://download.eclipse.org/lsp4j/updates/releases/0.23.1/"/>
         </location>
     </locations>
